@@ -1,5 +1,5 @@
 return {
-    version = "1.1.0",
+    version = "2.2.2",
     fullname = "Custom key mapper",
-    description = "Bind keys of a specific input device to KOReader actions, with self-loaded USB HID modules and hotplug support.",
+    description = "Bind external USB/Bluetooth HID keys to KOReader actions, with kernel-profile detection, hotplug and diagnostics.",
 }

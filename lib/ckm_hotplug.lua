@@ -1,338 +1,567 @@
--- Kindle USB HID self-load + input hotplug for customkeymapper.
+-- Kindle USB HID support and input hotplug for customkeymapper.
 --
--- KOReader scans input devices once in Kindle:init(). The kernel emits a USB
--- HID /dev/input/eventN node only after the matching modules are inserted, so a
--- laser pointer plugged before KOReader started is missed. On top of that,
--- unplug/replug creates a fresh eventN that KOReader never opens.
+-- KOReader opens input devices only during startup, and its default Kindle
+-- scan mask omits INPUT_KEYBOARD. This module installs the matching HID
+-- modules (when the kernel needs them), opens button-like external devices,
+-- and keeps the set in sync after plug/unplug or suspend/resume.
 --
--- We fix both inside the plugin: self-load hid/usbhid/mousedev with the native
--- helper (dropping the KindleLazy runtime dependency), then rescan and open any
--- button-like USB devices, and finally keep up with hotplug via the
--- EvdevInputInsert/Remove events *plus* a lightweight /proc poll fallback that
--- works even on kernels that do not raise those events for plain USB HID.
+-- Hotplug policy:
+--   * EvdevInputInsert/Remove is the fast path.
+--   * /proc/bus/input/devices is a fallback, not a 2-second busy loop.
+--   * A short fast-scan window follows boot/insert/resume; afterwards polling
+--     backs off to 10s with a device and 30s while idle.
+--   * Suspend stops all scheduled work; resume starts a fresh generation.
+
 local Device = require("device")
 local UIManager = require("ui/uimanager")
 local logger = require("logger")
-local ffi = require("ffi")
-local C = ffi.C
-local bit = require("bit")
 local lfs = require("libs/libkoreader-lfs")
-require("ffi/posix_h")
-require("ffi/fbink_input_h")
-local ckm_h = require("lib/ckm_h")
 local helpers = require("lib/ckm_helpers")
-local list_input_devices = helpers.list_input_devices
-local is_button_device = helpers.is_button_device
+local modules = require("lib/ckm_modules")
+local otg = require("lib/ckm_otg")
+local profile_mod = require("lib/ckm_profile")
 
 local M = {}
 local shared
 
-local function fbink_loadlib()
-    local ok, lib = pcall(ffi.loadlib, "fbink_input", 1)
-    if not ok then return nil end
-    return lib
+local FAST_WINDOW_SECONDS = 30
+local FAST_INTERVAL = 1
+local ACTIVE_INTERVAL = 4
+local IDLE_INTERVAL = 15
+local OTG_SETTING = "custom_key_mapper_otg_host"
+
+local state = {
+    generation = 0,
+    timer = nil,
+    suspended = false,
+    scanning = false,
+    fast_until = 0,
+    plugin_path = nil,
+}
+
+local function now()
+    return os.time()
 end
 
--- FBInk mask for "button-like, but not a bare mouse". INPUT_DPAD is deliberately
--- omitted: many USB HID page-turners expose a mouse interface that also reports
--- a full DPAD capability, and opening that node is redundant/unhelpful. The
--- keyboard node of such a device carries KEYBOARD/PAGINATION/HOME_BUTTON.
-local BUTTON_MASK = bit.bor(C.INPUT_KEYBOARD, C.INPUT_PAGINATION_BUTTONS, C.INPUT_HOME_BUTTON)
+local function is_kindle()
+    return Device:isKindle() and Device.input ~= nil
+end
 
--- Load lib/ckm_input.so once (both plugin instances share the process loaded
--- library). Returns true when the native helper is usable.
-local function load_native(plugin_path)
-    if shared.ckm then return true end
-    if not plugin_path then return false end
-    local so_path = plugin_path .. "/lib/ckm_input.so"
-    local ok, lib = pcall(ffi.load, so_path)
-    if not ok then
-        logger.warn("[CKM] could not load native helper:", so_path, "-", lib)
-        return false
+local function device_exists(path)
+    if not path or path == "" then return false end
+    local ok, mode = pcall(lfs.attributes, path, "mode")
+    return ok and mode ~= nil
+end
+
+-- devtmpfs allocates a fresh inode when the kernel destroys and recreates an
+-- event node. That makes the inode the cheapest way to notice a replug that
+-- reused the same /dev/input/eventN path between two polls: the path and
+-- character-device number stay identical, but the fd we cache points at the
+-- old, dead node.
+local function node_inode(path)
+    local ok, ino = pcall(lfs.attributes, path, "ino")
+    if ok and type(ino) == "number" then return ino end
+    return nil
+end
+
+local function update_owned_count()
+    local count = 0
+    for _, rec in pairs(shared.owned_devices or {}) do
+        if rec and rec.owned then count = count + 1 end
     end
-    if lib.ckm_abi_version and lib.ckm_abi_version() ~= ckm_h.abi_version then
-        logger.warn("[CKM] native helper ABI mismatch, expected", ckm_h.abi_version)
-        return false
+    shared.owned_count = count
+end
+
+-- Close whatever fd KOReader holds for `path` and drop the bookkeeping.
+--
+-- Always go through Device.input:close(): on the native backend that both
+-- closes the fd and clears Input.opened_devices. Clearing the Lua table alone
+-- (which v2.1.1 did) leaks the fd and leaves the kernel node open, so the next
+-- open() duplicates it and the stale copy keeps a dead device "alive".
+local function close_path(path, reason)
+    local opened = Device.input.opened_devices or {}
+    if opened[path] ~= nil then
+        local ok, err = pcall(Device.input.close, Device.input, path)
+        if not ok then
+            logger.warn("[CKM] close failed for", path, "-", tostring(err))
+        end
+        -- FFI backends return early without touching this cache. If the node is
+        -- gone there is nothing left to protect, so clear it either way.
+        if not device_exists(path) and opened[path] ~= nil then
+            opened[path] = nil
+        end
     end
-    shared.ckm = lib
-    logger.dbg("[CKM] loaded native helper", so_path)
+    shared.owned_devices[path] = nil
+    update_owned_count()
+    logger.dbg("[CKM] closed input device", path, reason and ("(" .. reason .. ")") or "")
     return true
 end
 
--- Insert hid.ko -> usbhid.ko -> mousedev.ko from lib/modules. Idempotent and
--- shared across instances; only attempts once per process.
-local function ensure_hid_modules(plugin_path)
-    if shared.hid_attempted then return shared.hid_loaded end
-    shared.hid_attempted = true
-    if not shared.ckm then return false end
-    local ok, rc = pcall(shared.ckm.ckm_load_hid, plugin_path .. "/lib/modules")
-    if ok and rc == 0 then
-        shared.hid_loaded = true
-        logger.info("[CKM] USB HID kernel modules loaded")
-    else
-        logger.warn("[CKM] ckm_load_hid failed:", ok and rc or tostring(rc))
+local function open_device(path, name)
+    if not path or path == "" then return false end
+    -- A node that keeps failing (e.g. a HID interface the kernel refused to
+    -- bind, or a permissions problem) must not spam the log every poll.
+    local last_fail = shared.open_failures and shared.open_failures[path]
+    if last_fail and now() - last_fail < 5 then return false end
+    local opened = Device.input.opened_devices or {}
+    if opened[path] ~= nil then
+        return false -- KOReader or another plugin already owns this node.
     end
-    return shared.hid_loaded
-end
-
--- Open a device fd we already own from fbink, unless someone else opened it.
--- Dedups on the path (Input.opened_devices) and avoids leaking the extra fd.
-local function try_open_device(fd, path, name)
-    if not path or not fd then return false end
-    if Device.input.opened_devices[path] then
-        pcall(C.close, fd)
+    local ok, fd = pcall(Device.input.open, Device.input, path, name or "customkeymapper")
+    if not ok or not fd then
+        -- The kernel creates the devtmpfs node a beat after usbhid registers the
+        -- device. That transient ENOENT must not trigger the retry throttle:
+        -- on a replug it is the difference between keys working in ~1s or ~8s.
+        local reason = tostring(fd)
+        local not_ready = reason:find("No such file", 1, true) ~= nil
+            or reason:find("ENOENT", 1, true) ~= nil
+        if not not_ready then
+            shared.open_failures = shared.open_failures or {}
+            shared.open_failures[path] = now()
+        end
+    end
+    if not ok then
+        if not (tostring(fd):find("No such file", 1, true)) then
+            shared.last_error = string.format("open %s failed: %s", path, tostring(fd))
+            logger.warn("[CKM]", shared.last_error)
+        end
         return false
     end
-    local ok, err = pcall(Device.input.fdopen, Device.input, fd, path, name)
-    if ok then
-        shared.open_devices[path] = true
-        logger.dbg("[CKM] opened input device", name or "", "@", path)
-        return true
+    if not fd then return false end
+    if shared.open_failures then shared.open_failures[path] = nil end
+    -- Input:open() bypasses this cache on FFI backends. Record it ourselves so
+    -- externalkeyboard's fdopen() cannot register the same node a second time.
+    opened[path] = opened[path] or fd
+    shared.owned_devices[path] = { ino = node_inode(path), owned = true }
+    update_owned_count()
+    logger.info("[CKM] opened input device", name or "", "@", path)
+    return true
+end
+
+-- True when the OTG port has any USB device attached (e.g. 1-1 under sysfs).
+local function usb_device_attached()
+    local ok, iter, dir = pcall(lfs.dir, "/sys/bus/usb/devices")
+    if not ok or not iter then return false end
+    for name in iter, dir do
+        if name:match("^%d+%-%d+$") then return true end
     end
-    -- fdopen failed: don't leak the fd fbink handed us.
-    pcall(C.close, fd)
-    logger.warn("[CKM] could not open", path, "-", err)
     return false
 end
 
--- Probe a specific /dev/input path with FBInk and return its info if it looks
--- like a button-ish device. Returns nil when fbink is unavailable or unmatched.
-local function check_keyboard(path)
-    local FBInkInput = fbink_loadlib()
-    if not FBInkInput or not FBInkInput.fbink_input_check then return nil end
-    local dev = FBInkInput.fbink_input_check(path, BUTTON_MASK, 0, 0)
-    if dev == nil then return nil end
-    local info = nil
-    if dev.matched then
-        info = { fd = tonumber(dev.fd), path = ffi.string(dev.path), name = ffi.string(dev.name) }
-    else
-        -- fbink opened it only to probe capabilities; no one took the fd.
-        if dev.fd > 0 then
-            pcall(C.close, tonumber(dev.fd))
+-- Count USB interfaces and how many got a driver. A device that enumerates but
+-- leaves an interface unbound (probe error -71/-110) is a cable/contact or
+-- firmware problem, not something the input layer can fix. Surfacing the count
+-- turns "keys stopped working" into an actionable message.
+local function usb_interface_gap()
+    local dir = "/sys/bus/usb/devices"
+    local ok, iter, handle = pcall(lfs.dir, dir)
+    if not ok or not iter then return nil end
+    local total, bound = 0, 0
+    for name in iter, handle do
+        -- Skip root-hub interfaces (1-0:1.0, 2-0:1.0); only external devices
+        -- are interesting here.
+        if name:match("^%d+%-%d+:%d+%.%d+$") and not name:match("^%d+%-0:") then
+            total = total + 1
+            local ok2, mode = pcall(lfs.attributes, dir .. "/" .. name .. "/driver", "mode")
+            if ok2 and mode ~= nil then bound = bound + 1 end
         end
     end
-    C.free(dev)
-    return info
+    if total > 0 and bound < total then
+        return string.format(
+            "%d of %d USB interface(s) have no driver; check the OTG cable/contact or try another adapter",
+            total - bound, total)
+    end
+    return nil
 end
 
--- Scan currently-present button-like USB devices and open them. The Kindle
--- default scan mask omits INPUT_KEYBOARD, so a laser pointer is never opened by
--- KoReader on its own; that is the core "already plugged at startup" fix.
-local function open_button_devices_scan()
-    local FBInkInput = fbink_loadlib()
-    if not FBInkInput or not FBInkInput.fbink_input_scan then return end
-    local dev_count = ffi.new("size_t[1]")
-    local devices = FBInkInput.fbink_input_scan(BUTTON_MASK, 0, 0, dev_count)
-    if devices ~= nil then
-        for i = 0, tonumber(dev_count[0]) - 1 do
-            local dev = devices[i]
-            if dev.matched then
-                local path = ffi.string(dev.path)
-                -- Adopt this device even if KoReader already opened it, so the
-                -- plugin owns its unplug/close/replug lifecycle.
-                shared.open_devices[path] = true
-                try_open_device(tonumber(dev.fd), path, ffi.string(dev.name))
+local function ensure_modules(force)
+    if not shared.profile then return false end
+    local ok, err = modules.ensure(shared.profile, { force = force == true })
+    shared.hid_loaded = ok == true
+    if not ok and err then
+        shared.last_error = tostring(err)
+        logger.warn("[CKM]", shared.last_error)
+    end
+    return ok
+end
+
+local function scan_now()
+    if not is_kindle() then return 0, 0 end
+    if state.scanning then
+        return shared.last_scan_opened or 0, shared.present_button_count or 0
+    end
+    state.scanning = true
+    local opened_count = 0
+
+    local ok, err = pcall(function()
+        if not shared.hid_loaded and modules.retry_allowed() then
+            ensure_modules(false)
+        end
+
+        local devs = helpers.list_input_devices()
+        local present = {}
+        local inodes = {}
+        for _, dev in ipairs(devs) do
+            if dev.path then
+                present[dev.path] = true
+                inodes[dev.path] = node_inode(dev.path)
             end
         end
-        C.free(devices)
-    end
-end
 
--- Handler-based open. Reads /proc/bus/input/devices and opens any USB device
--- that looks button-like (kbd/sysrq). `devs` is optional: reuse the caller's
--- parsed list to avoid re-reading /proc.
-local function open_button_devices_from_handlers(devs)
-    devs = devs or list_input_devices()
-    for _, d in ipairs(devs) do
-        local path = "/dev/input/" .. d.ev
-        if is_button_device(d) or (shared.cfg and shared.cfg.device == path) then
-            -- Adopt all desired button devices so a later unplug clears their
-            -- (possibly stale) bookkeeping and a replug reopens them.
-            shared.open_devices[path] = true
-            if not Device.input.opened_devices[path] then
-                local ok, fd = pcall(Device.input.open, Device.input, path, d.name or path)
-                if ok and fd then
-                    logger.dbg("[CKM] opened button device", d.name or "", "@", path)
-                elseif not ok then
-                    logger.warn("[CKM] could not open", path, "-", fd)
+        local opened = Device.input.opened_devices or {}
+
+        -- Drop tracked devices that vanished, or that were replaced at the same
+        -- path by a new kernel node (rapid replug between two polls).
+        local drop = {}
+        for path, rec in pairs(shared.owned_devices or {}) do
+            if not present[path] then
+                drop[#drop + 1] = { path, "disappeared" }
+            elseif rec.ino and inodes[path] and rec.ino ~= inodes[path] then
+                drop[#drop + 1] = { path, "replaced" }
+            end
+        end
+        for _, item in ipairs(drop) do
+            close_path(item[1], item[2])
+        end
+
+        -- Purge cache entries whose node is gone. This covers devices opened by
+        -- KOReader or another plugin that never made it into our own table.
+        local stale = {}
+        for path in pairs(opened) do
+            if not present[path] then
+                stale[#stale + 1] = path
+            end
+        end
+        for _, path in ipairs(stale) do
+            close_path(path, "stale")
+        end
+
+        local candidates = 0
+        local candidate_paths = {}
+        for _, dev in ipairs(devs) do
+            if helpers.is_button_device(dev) then
+                candidates = candidates + 1
+                candidate_paths[dev.path] = true
+                if open_device(dev.path, dev.name) then
+                    opened_count = opened_count + 1
+                elseif opened[dev.path] ~= nil and not shared.owned_devices[dev.path] then
+                    -- Someone else (KOReader scan / externalkeyboard) owns it.
+                    -- Remember its inode too, so a same-path replug closes the
+                    -- stale copy instead of reading from a dead node forever.
+                    shared.owned_devices[dev.path] = {
+                        ino = inodes[dev.path],
+                        owned = false,
+                    }
                 end
             end
         end
+
+        local configured = shared.cfg and shared.cfg.device
+        local configured_dev
+        for _, dev in ipairs(devs) do
+            if dev.path == configured then
+                configured_dev = dev
+                break
+            end
+        end
+        -- An explicitly selected mouse-only node is still opened, but never an
+        -- onboard touchscreen, power button, or other system control device.
+        if configured_dev and not candidate_paths[configured]
+            and configured_dev.external and configured_dev.has_key
+            and not configured_dev.touch_like and not configured_dev.system_control then
+            if open_device(configured, "customkeymapper") then
+                opened_count = opened_count + 1
+            end
+        end
+
+        -- Surface the failure mode we saw on real hardware: the USB device
+        -- enumerates (sysfs entry exists) but no HID input node is created,
+        -- usually a bad cable/adapter or a wedged receiver. Without this the
+        -- symptom is just "keys stopped working" with nothing in the UI.
+        local attached = usb_device_attached()
+        shared.usb_attached = attached
+        if attached and candidates == 0 then
+            shared.no_input_polls = (shared.no_input_polls or 0) + 1
+        else
+            shared.no_input_polls = 0
+        end
+        if (shared.no_input_polls or 0) >= 3 then
+            shared.usb_hint = "USB device attached but no input node appeared; "
+                .. "replug the OTG adapter or check the cable"
+        else
+            shared.usb_hint = nil
+        end
+        if attached then
+            local gap = usb_interface_gap()
+            if gap then shared.usb_hint = gap end
+        end
+
+        shared.present_button_count = candidates
+        shared.device_count = #devs
+        shared.last_scan = now()
+        shared.scan_count = (shared.scan_count or 0) + 1
+        shared.last_scan_opened = opened_count
+        shared.last_scan_result = string.format("%d candidate(s), %d opened", candidates, opened_count)
+    end)
+
+    state.scanning = false
+    if not ok then
+        shared.last_error = "scan failed: " .. tostring(err)
+        logger.warn("[CKM]", shared.last_error)
+    end
+    update_owned_count()
+    return opened_count, shared.present_button_count or 0
+end
+
+local function cancel_timer()
+    if state.timer then
+        pcall(UIManager.unschedule, UIManager, state.timer)
+        state.timer = nil
     end
 end
 
-local function open_configured_device()
-    local path = shared.cfg and shared.cfg.device
-    if not path or path == "?" then return end
-    if lfs.attributes(path, "mode") == nil then
-        -- Not present right now (e.g. the laser pointer is unplugged or its
-        -- eventN changed after a replug). The poll/hotplug scan will open it
-        -- by capability as soon as it exists, so this is informational only.
-        logger.dbg("[CKM] configured device not present:", path)
-        return
-    end
-    if Device.input.opened_devices[path] then return end
-    local ok, fd = pcall(Device.input.open, Device.input, path, "customkeymapper")
-    if ok and fd then
-        shared.open_devices[path] = true
-        logger.dbg("[CKM] opened configured device", path)
-    elseif not ok then
-        logger.warn("[CKM] could not open configured device", path, "-", fd)
-    end
-end
-
-local function close_opened(path)
-    if not shared.open_devices[path] then return end
-    if Device.input.opened_devices[path] then
-        Device.input:close(path)
-    end
-    -- The device node is confirmed gone. The native layer may have already
-    -- dropped the fd (on ENODEV) and left Input.opened_devices[path] pointing at
-    -- a stale number; clear it so a replug at the same path opens a fresh fd.
-    Device.input.opened_devices[path] = nil
-    shared.open_devices[path] = nil
-end
-
--- Rerun the device scan after the HID modules settled, then open button-like
--- devices that the default scan missed. Idempotent: open scans/opens dedup on
--- Input.opened_devices, so repeated calls are cheap.
-local function rescan_input()
-    if not Device:isKindle() or not Device.input then return end
-    -- NOTE: we intentionally do NOT re-run Device:openInputDevices() here. It
-    -- opens every matching device (including pagination/page-turner ones) and
-    -- never closes duplicate fds it gets from fbink, so repeated calls leak fds
-    -- for already-open devices. The plugin's own scans below handle the button
-    -- devices, and the native touchscreen/power devices were opened at boot.
-    open_button_devices_scan()
-    open_button_devices_from_handlers()
-    open_configured_device()
-end
-
--- Hotplug: kernel raised EvdevInputInsert/Remove (used for USB/UHID keyboards).
-function M:onEvdevInputInsert(path)
-    if not Device:isKindle() then return end
-    -- Leave the kernel a beat to create the node before probing it.
-    UIManager:scheduleIn(0.5, function()
-        self:_onEvdevInputInsert(path)
+local function schedule_scan(delay, fn)
+    if state.suspended then return end
+    local generation = state.generation
+    UIManager:scheduleIn(delay, function()
+        if generation ~= state.generation or state.suspended then return end
+        fn()
     end)
 end
 
-function M:_onEvdevInputInsert(path)
-    if not Device:isKindle() or not path then return end
-    local info = check_keyboard(path)
-    if info then
-        shared.open_devices[info.path] = true
-        try_open_device(info.fd, info.path, info.name)
-        return
+local function poll_interval()
+    if now() < state.fast_until then
+        return FAST_INTERVAL
     end
-    -- The configured device may not match a button class; open it directly.
-    if shared.cfg and shared.cfg.device == path then
-        shared.open_devices[path] = true
-        if not Device.input.opened_devices[path] and lfs.attributes(path, "mode") ~= nil then
-            local ok, fd = pcall(Device.input.open, Device.input, path, "customkeymapper")
-            if ok and fd then
-                logger.dbg("[CKM] opened configured device", path)
-            elseif not ok then
-                logger.warn("[CKM] could not open", path, "-", fd)
-            end
+    if (shared.present_button_count or 0) > 0 or (shared.owned_count or 0) > 0 then
+        return ACTIVE_INTERVAL
+    end
+    return IDLE_INTERVAL
+end
+
+local schedule_poll
+
+schedule_poll = function(delay)
+    cancel_timer()
+    if state.suspended or not shared.poll_active then return end
+    local generation = state.generation
+    local task
+    task = function()
+        if state.timer == task then state.timer = nil end
+        if generation ~= state.generation or state.suspended then return end
+        scan_now()
+        local interval = poll_interval()
+        shared.fallback_interval = interval
+        schedule_poll(interval)
+    end
+    state.timer = task
+    UIManager:scheduleIn(delay, task)
+end
+
+local function start_polling(delay)
+    if state.suspended or not is_kindle() then return end
+    shared.poll_active = true
+    shared.poll_stopped = false
+    schedule_poll(delay or FAST_INTERVAL)
+end
+
+local function stop_polling()
+    state.generation = state.generation + 1
+    cancel_timer()
+    shared.poll_active = false
+    shared.poll_stopped = true
+end
+
+local function wake_fast_window(seconds)
+    state.fast_until = math.max(state.fast_until or 0, now() + (seconds or FAST_WINDOW_SECONDS))
+    if shared.poll_active and not state.suspended then
+        schedule_poll(FAST_INTERVAL)
+    end
+end
+
+local function sync_profile()
+    shared.profile = profile_mod.detect(Device, state.plugin_path)
+    logger.info("[CKM] profile:", profile_mod.summary(shared.profile))
+    return shared.profile
+end
+
+local function otg_setting_enabled()
+    if not G_reader_settings then return false end
+    local ok, enabled = pcall(function()
+        return G_reader_settings:isTrue(OTG_SETTING)
+    end)
+    return ok and enabled == true
+end
+
+local function save_otg_setting(enabled)
+    if not G_reader_settings then return end
+    pcall(function()
+        G_reader_settings:saveSetting(OTG_SETTING, enabled == true)
+    end)
+end
+
+local function refresh_otg_status()
+    shared.otg_state = otg.status()
+end
+
+function M:_enableOtgHost()
+    if not shared.profile then sync_profile() end
+    local ok, err = otg.ensure_host(shared.profile)
+    refresh_otg_status()
+    if ok then
+        logger.info("[CKM] USB host role enabled")
+        wake_fast_window(FAST_WINDOW_SECONDS)
+        schedule_scan(1.5, scan_now)
+        schedule_scan(3.0, scan_now)
+        return true, err
+    end
+    shared.last_error = "USB host switch failed: " .. tostring(err)
+    logger.warn("[CKM]", shared.last_error)
+    return false, err
+end
+
+function M:setUsbHostEnabled(enabled)
+    if not shared.profile then sync_profile() end
+    enabled = enabled == true
+    if enabled and not (shared.profile and shared.profile.otg_write_allowed) then
+        return false, "OTG host switching is not enabled for this kernel profile"
+    end
+
+    save_otg_setting(enabled)
+    shared.otg_enabled = enabled
+    if enabled then
+        local ok, err = self:_enableOtgHost()
+        if not ok then
+            shared.otg_enabled = false
+            save_otg_setting(false)
+        end
+        return ok, err
+    end
+
+    local ok, err = otg.restore(shared.profile)
+    refresh_otg_status()
+    if not ok then
+        shared.last_error = "USB host role restore failed: " .. tostring(err)
+        logger.warn("[CKM]", shared.last_error)
+    end
+    return ok, err
+end
+
+function M:setupUsbHidSupport()
+    if shared.hid_setup or not is_kindle() then return end
+    shared.hid_setup = true
+    state.plugin_path = self.path
+    shared.owned_devices = shared.owned_devices or {}
+
+    sync_profile()
+    ensure_modules(false)
+    shared.otg_enabled = otg_setting_enabled()
+    if shared.otg_enabled then
+        local ok = self:_enableOtgHost()
+        if not ok then
+            shared.otg_enabled = false
+            save_otg_setting(false)
         end
     else
-        logger.dbg("[CKM] insert", path, "is not a button-like device")
+        refresh_otg_status()
+    end
+
+    wake_fast_window(FAST_WINDOW_SECONDS)
+    -- externalkeyboard schedules its keyboard setup at 0.5s. Let it claim real
+    -- keyboards first; this plugin then handles remotes it does not recognize.
+    schedule_scan(0.90, scan_now)
+    schedule_scan(1.50, scan_now)
+    start_polling(1.5)
+end
+
+function M:rescanUsbDevices()
+    if not is_kindle() then return 0, 0 end
+    if not state.plugin_path and self and self.path then
+        state.plugin_path = self.path
+    end
+    sync_profile()
+    ensure_modules(true)
+    if shared.otg_enabled then
+        local ok = self:_enableOtgHost()
+        if not ok then
+            shared.otg_enabled = false
+            save_otg_setting(false)
+        end
+    end
+    wake_fast_window(15)
+    local opened, present = scan_now()
+    if not shared.poll_active and not state.suspended then
+        start_polling(FAST_INTERVAL)
+    end
+    return opened, present
+end
+
+function M:onEvdevInputInsert(path)
+    if not is_kindle() then return end
+    logger.dbg("[CKM] input insert", path)
+    wake_fast_window(FAST_WINDOW_SECONDS)
+    schedule_scan(0.75, scan_now)
+    schedule_scan(1.25, scan_now)
+    if not shared.poll_active and not state.suspended then
+        start_polling(FAST_INTERVAL)
     end
 end
 
 function M:onEvdevInputRemove(path)
-    if not Device:isKindle() then return end
-    UIManager:scheduleIn(0.5, function()
-        self:_onEvdevInputRemove(path)
-    end)
-end
-
-function M:_onEvdevInputRemove(path)
-    if not shared.open_devices[path] then
-        logger.dbg("[CKM] remove", path, "was not opened by this plugin")
-        return
-    end
-    -- Make sure it is really gone before closing (another device could have unplugged).
-    if lfs.attributes(path, "mode") ~= nil then
-        logger.warn("[CKM] remove", path, "is still connected?!")
-        return
-    end
-    logger.dbg("[CKM] closing input device", path)
-    close_opened(path)
-end
-
--- Fallback poll: some kernels don't emit EvdevInputInsert/Remove for plain USB
--- HID. Reading /proc/bus/input/devices every couple seconds is cheap and catches
--- new/removed event nodes without depending on the kernel uevent path.
-local function poll_step()
-    local existing = {}
-    local devs = list_input_devices()
-    for _, d in ipairs(devs) do
-        existing["/dev/input/" .. d.ev] = true
-    end
-
-    -- Close devices we opened that disappeared.
-    for path in pairs(shared.open_devices) do
-        if not existing[path] then
-            logger.dbg("[CKM] poll: closing disappeared device", path)
-            close_opened(path)
-        end
-    end
-
-    -- Open new button-like USB devices + the configured one (reuse parsed list).
-    open_button_devices_from_handlers(devs)
-end
-
-local function poll_once()
-    if shared.poll_stopped then return end
-    local ok, err = pcall(poll_step)
-    if not ok then
-        logger.warn("[CKM] poll step error:", err)
-    end
-    if not shared.poll_stopped then
-        UIManager:scheduleIn(2.0, poll_once)
+    if not is_kindle() then return end
+    logger.dbg("[CKM] input remove", path)
+    wake_fast_window(10)
+    schedule_scan(0.25, scan_now)
+    if not shared.poll_active and not state.suspended then
+        start_polling(FAST_INTERVAL)
     end
 end
 
-local function start_polling()
-    if shared.poll_active then return end
-    shared.poll_active = true
-    shared.poll_stopped = false
-    UIManager:scheduleIn(2.0, poll_once)
+function M:onSuspend()
+    if not shared.hid_setup then return end
+    if shared.otg_enabled then
+        otg.restore(shared.profile)
+        refresh_otg_status()
+    end
+    state.suspended = true
+    stop_polling()
+    logger.dbg("[CKM] suspend: hotplug polling stopped")
 end
 
--- One-time (per process) Kindle setup: load the native helper, self-load the
--- HID modules, rescan input devices after they settle, and start hotplug polling.
-function M:setupUsbHidSupport()
-    if shared.hid_setup then return end
-    shared.hid_setup = true
-
-    local native_ok = load_native(self.path)
-    if native_ok then
-        ensure_hid_modules(self.path)
+function M:onResume()
+    if not shared.hid_setup or not is_kindle() then return end
+    state.suspended = false
+    if shared.otg_enabled then
+        otg.ensure_host(shared.profile)
+        refresh_otg_status()
     end
-
-    -- The kernel may need a moment to create the event node after usbhid binds;
-    -- schedule two passes so a laser pointer plugged before KOReader started is
-    -- picked up. rescan_input idempotently dedups on Input.opened_devices.
-    UIManager:scheduleIn(0.2, function() pcall(rescan_input) end)
-    UIManager:scheduleIn(0.9, function() pcall(rescan_input) end)
-
-    -- Ideal path: kernel uevent -> EvdevInputInsert/Remove. Plus the /proc poll
-    -- fallback so unplug/replug works even when those events never fire.
-    start_polling()
+    wake_fast_window(FAST_WINDOW_SECONDS)
+    schedule_scan(0.85, scan_now)
+    schedule_scan(1.35, scan_now)
+    start_polling(FAST_INTERVAL)
+    logger.dbg("[CKM] resume: hotplug polling restarted")
 end
 
 function M:onExit()
-    shared.poll_stopped = true
-    shared.poll_active = false
+    if not shared.hid_setup then return end
+    state.suspended = true
+    stop_polling()
+    local owned = {}
+    for path in pairs(shared.owned_devices or {}) do
+        owned[#owned + 1] = path
+    end
+    for _, path in ipairs(owned) do
+        close_owned(path, "exit")
+    end
+    if shared.otg_enabled then
+        otg.restore(shared.profile)
+        refresh_otg_status()
+    end
 end
 
--- Inject the plugin's shared state, then merge the methods onto the plugin class
--- so they can be called as `self:method()`.
 function M.attach(plugin_class, shared_table)
     shared = shared_table
+    shared.owned_devices = shared.owned_devices or {}
     for k, v in pairs(M) do
         if type(v) == "function" and k ~= "attach" then
             plugin_class[k] = v

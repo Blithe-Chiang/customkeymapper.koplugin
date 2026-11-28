@@ -13,6 +13,27 @@ msgstr "自定义按键映射"
 msgid "mapper.device"
 msgstr "设备：%1"
 
+msgid "mapper.rescan"
+msgstr "重新扫描 USB 设备"
+
+msgid "mapper.rescan_done"
+msgstr "扫描完成：%1 个候选设备，新打开 %2 个。"
+
+msgid "mapper.diagnostics"
+msgstr "USB 诊断"
+
+msgid "mapper.otg_host"
+msgstr "USB Host 模式（实验性）"
+
+msgid "mapper.otg_on"
+msgstr "已启用 USB Host 模式；如果没有识别到设备，请重新插一次 OTG。"
+
+msgid "mapper.otg_off"
+msgstr "已关闭 USB Host 模式，并恢复原来的 USB role。"
+
+msgid "mapper.otg_failed"
+msgstr "USB Host 切换失败：%1"
+
 msgid "mapper.map_button"
 msgstr "映射一个按键…"
 
@@ -24,6 +45,9 @@ msgstr "(尚未映射 — 请用「映射一个按键…」)"
 
 msgid "mapper.device_set"
 msgstr "设备已设为 %1。"
+
+msgid "mapper.no_external"
+msgstr "(未检测到外部 EV_KEY 设备)"
 
 msgid "mapper.change_action"
 msgstr "更改动作…"

@@ -4,9 +4,9 @@
 -- KOReader actions. Restart KOReader (or use the plugin menu "Reload config")
 -- after editing.
 --
--- `device` is informational + used by the "Capture a button" helper to pick
--- which device to listen on. Matching is done by keycode, so in the common
--- single-keyboard case you can leave it as-is.
+-- `device` is optional. "?" means auto-detect external EV_KEY devices; use the
+-- settings UI to pin a specific node if needed. Matching is done by keycode,
+-- so in the common single-device case you can leave it as-is.
 --
 -- Each action is a small table with one of:
 --   { dispatcher = "full_refresh" }                       -- a KOReader Dispatcher action
@@ -17,7 +17,7 @@
 -- To discover a button's keycode, use the InputMonitor KUAL extension or the
 -- plugin menu "Capture a button".
 return {
-    device = "/dev/input/event2",
+    device = "?",
     actions = {
         [103] = { dispatcher = "page_jmp", value = -1 },   -- 上  -> 上一页
         [108] = { dispatcher = "page_jmp", value = 1  },   -- 下  -> 下一页

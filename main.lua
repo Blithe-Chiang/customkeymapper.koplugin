@@ -9,8 +9,8 @@ local ckm_hotplug = require("lib/ckm_hotplug")
 -- working when it is installed (or cloned) under another directory name instead
 -- of assuming plugins/customkeymapper.koplugin/. KOReader loads plugins with
 -- dofile/loadfile, so the chunk source is "@<dir>/main.lua".
--- (self.path - used for lib/ckm_input.so in ckm_hotplug.lua - only exists once
--- the plugin instance is built in init(), too late for the tables read below.)
+-- (self.path - used to locate the optional kernel-module packs - only exists
+-- once the plugin instance is built in init(), too late for the tables below.)
 local PLUGIN_DIR = (function()
     -- getinfo(1) must report *this* chunk: wrap it in a closure so level 1 is the
     -- Lua function below rather than pcall (which would report "=[C]").
@@ -53,12 +53,24 @@ local shared = {
     captured_code = nil,
     capture_msg = nil,
     cfg = nil,
-    -- Native helper + USB HID modules (Kindle hotplug support).
-    ckm = nil,               -- ffi library handle for lib/ckm_input.so
-    hid_attempted = false,   -- ckm_load_hid already attempted (both instances share this)
+    -- USB HID modules + hotplug (Kindle support).
+    profile = nil,           -- detected kernel/profile
     hid_loaded = false,
     hid_setup = false,       -- one-time (per process) hotplug setup already done
-    open_devices = {},       -- /dev/input/eventN -> true, devices this plugin opened
+    owned_devices = {},      -- /dev/input/eventN -> {ino=..., owned=bool}
+    owned_count = 0,
+    open_failures = {},      -- path -> last failed open() time (retry throttle)
+    usb_attached = false,
+    usb_hint = nil,
+    no_input_polls = 0,
+    present_button_count = 0,
+    device_count = 0,
+    scan_count = 0,
+    last_scan = nil,
+    last_error = nil,
+    fallback_interval = nil,
+    otg_enabled = false,
+    otg_state = nil,
     poll_active = false,
     poll_stopped = false,
 }
@@ -83,7 +95,7 @@ function CustomKeyMapper:loadCfg()
         G_reader_settings:saveSetting("custom_key_mapper", seed)
         return seed
     end
-    return { device = "/dev/input/event2", actions = {} }
+    return { device = "?", actions = {} }
 end
 
 function CustomKeyMapper:saveCfg()

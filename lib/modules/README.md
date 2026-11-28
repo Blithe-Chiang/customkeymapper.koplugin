@@ -1,71 +1,89 @@
-# `lib/modules/` — USB HID kernel modules (kindlepw2 / `3.0.35-lab126`)
+# Kernel-module packs
 
-The plugin copies USB HID support into KOReader so it no longer depends on
-KindleLazy loading modules at boot. The native helper (`lib/ckm_input.so`) runs
-`insmod` on these files in this order during plugin init:
+Each subdirectory is one exact-kernel profile. The directory name must equal
+the target's `uname -r`; the plugin only loads a pack after that exact match.
 
-1. `hid.ko`      — USB HID core
-2. `usbhid.ko`   — USB HID input binding (depends on `hid`)
-3. `mousedev.ko` — optional `/dev/input/mice`; a page-turner without a mouse works fine without it
+```text
+lib/modules/
+└── 3.0.35-lab126/
+    ├── manifest.lua
+    ├── SHA256SUMS
+    ├── hid.ko
+    ├── usbhid.ko
+    └── mousedev.ko
+```
 
-The three files are **committed on purpose**: a clone is enough to install a
-working plugin, with no "go fetch the modules" step. They cannot be built here —
-they have to match the kernel that runs on the device.
+`hid.ko` and `usbhid.ko` are required. `mousedev.ko` is optional: a keyboard or
+page-turner without a mouse interface works without it.
 
-PW3 (`kindlepw2`, kernel `3.0.35-lab126`) is the **only supported device**: the
-helper in `lib/ckm_input.so` is built for that same ABI. The section at the
-bottom is only for someone porting the plugin to another Kindle.
+The loader is now pure Lua (`lib/ckm_modules.lua`). It checks `/proc/modules`
+and `/sys/module/<name>`, finds `insmod`, loads missing required modules in
+dependency order, verifies they appeared, and backs off for 60 seconds after a
+failure instead of retrying on every hotplug scan.
 
-## Provenance
+## 3.0.35-lab126 (PW3; experimental pack for Oasis 1)
 
 | | |
 | --- | --- |
-| Device | Kindle PW3, kernel `3.0.35-lab126 preempt mod_unload ARMv7 p2v8` |
-| Source | [llakssz/KindleLazy](https://github.com/llakssz/KindleLazy) — `bin/hid.ko`, `bin/usbhid.ko`, `bin/mousedev.ko` on branch `master`; our three files are byte-identical to those (sha256 checked 2026-09) |
-| Also ships as | the `KindleLazy` KUAL extension on the device, i.e. `/mnt/us/extensions/KindleLazy/bin/`, which is where they were first taken from |
-| Imported | added to the initial commit of this plugin (2026-08); this repository is now the reference copy |
-| Upstream | stock Amazon kernel modules — mainline USB HID drivers (`hid.ko`: Jiri Kosina / Vojtech Pavlik / Andreas Gal), all three `license=GPL` |
-| Built with | `GCC: (Linaro GCC 4.8-2014.04) 4.8.3 20140401 (prerelease)` |
+| Device | Kindle PW3 |
+| Kernel | `3.0.35-lab126 preempt mod_unload ARMv7 p2v8` |
+| Source | [llakssz/KindleLazy](https://github.com/llakssz/KindleLazy) `bin/` on `master` |
+| Also ships as | `/mnt/us/extensions/KindleLazy/bin/` on a KindleLazy install |
+| Upstream | stock Amazon kernel modules (USB HID core/transport, GPL) |
+| Toolchain | `Linaro GCC 4.8-2014.04 4.8.3 20140401 (prerelease)` |
 
-Every blob is pinned by `SHA256SUMS` in this directory, and
-`scripts/check-artifacts.sh` verifies those hashes (plus the `lib/ckm_input.so`
-ABI) on every run.
+The blobs are pinned by `3.0.35-lab126/SHA256SUMS`; `scripts/check-artifacts.sh`
+verifies them for every release.
 
-## Tracking upstream
+## Adding another kernel profile
 
-The committed blobs follow `llakssz/KindleLazy` `bin/` on `master`. To see whether
-upstream has moved:
+Do not copy this pack to a different kernel. The vermagic must match exactly.
 
-```sh
-for f in hid.ko usbhid.ko mousedev.ko; do
-    curl -fsSL "https://raw.githubusercontent.com/llakssz/KindleLazy/master/bin/$f" \
-        | shasum -a 256 | sed "s|-|$f|"
-done
-```
+1. On the target Kindle, record:
 
-Compare that with `SHA256SUMS`. Upstream builds its modules against a specific
-kernel, so only take a newer file if its vermagic still matches the target
-device — check `cat /proc/version` before swapping.
+   ```sh
+   uname -r
+   cat /proc/version
+   ls /lib/modules
+   ls /sys/module | grep -E 'hid|usbhid|mousedev'
+   ```
 
-## Replacing them (only if you port to another device)
+2. If HID is already built in (`/sys/module/hid` and `/sys/module/usbhid`
+   exist), no module pack is needed. The plugin will detect it automatically.
 
-A vermagic mismatch is easy to miss: `insmod` simply fails, KOReader logs
-`insmod ... failed` and no input device ever shows up. When moving to another
-Kindle:
+3. Otherwise obtain `hid.ko`, `usbhid.ko` and optionally `mousedev.ko` from the
+   matching firmware or a trusted project. Put them under
+   `lib/modules/<exact-uname-r>/`.
 
-1. read the target kernel on the device: `cat /proc/version` (or `uname -r`);
-2. get that build's `hid.ko`, `usbhid.ko`, `mousedev.ko` — from
-   [KindleLazy](https://github.com/llakssz/KindleLazy)'s `bin/` (pick the branch
-   whose modules match that kernel), from the device's `/lib/modules/`, or from
-   the matching firmware image;
-3. copy them here, then refresh the manifest and re-check:
-   `(cd lib/modules && shasum -a 256 *.ko > SHA256SUMS)` and
-   `./scripts/check-artifacts.sh`;
-4. update the provenance table above (device, kernel, toolchain);
-5. before shipping, confirm the module agrees with the running kernel:
-   `strings lib/modules/usbhid.ko | grep vermagic` must equal the kernel release
-   printed by `cat /proc/version`.
+4. Add `manifest.lua`:
 
-`SHA256SUMS` is intentionally regenerated by hand — if `check-artifacts.sh` reports
-a hash mismatch, either a blob was replaced without updating the manifest, or
-the manifest was not regenerated after a deliberate swap.
+   ```lua
+   return {
+       kernel = "4.x.y-lab126",
+       build = "optional exact /etc/version.txt value",
+       vermagic = "the exact vermagic from modinfo/strings",
+       models = { "Kindle model" },
+       required = { "hid.ko", "usbhid.ko" },
+       optional = { "mousedev.ko" },
+       hid_builtin = false,
+       provenance = "source URL and license",
+   }
+   ```
+
+5. Regenerate checksums and run the validator:
+
+   ```sh
+   (cd lib/modules/<exact-uname-r> && shasum -a 256 *.ko > SHA256SUMS)
+   ./scripts/check-artifacts.sh
+   ```
+
+6. Test on the real device and update the compatibility report in
+   `docs/multi-device-usb-support.md`. A profile is not “supported” until a
+   real device has exercised plug, unplug, replug and suspend/resume.
+
+## Why one pack cannot cover every Kindle
+
+Kernel modules are tied to the running kernel's release, build configuration
+and ABI. A 3.0.35 blob cannot load on 3.10.53 or 4.1.15, and a hard-float build
+does not match a soft-float kernel. The universal release solves this by
+carrying multiple exact-profile directories, not by merging binaries.

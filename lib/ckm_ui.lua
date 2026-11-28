@@ -1,9 +1,13 @@
 -- Settings UI for customkeymapper: TouchMenu sub-items, key capture, action picker.
 local UIManager = require("ui/uimanager")
 local InfoMessage = require("ui/widget/infomessage")
+local TextViewer = require("ui/widget/textviewer")
+local Device = require("device")
 local _ = require("lib/customkeymapper_i18n").gettext
 local T = require("ffi/util").template
 local helpers = require("lib/ckm_helpers")
+local diagnostics = require("lib/ckm_diagnostics")
+local otg = require("lib/ckm_otg")
 
 local M = {}
 local shared, KEYNAMES, ACTION_TITLES, KOACTIONS
@@ -40,6 +44,48 @@ function M:genMenuItems()
         sub_item_table_func = function() return self:genDeviceMenu() end,
     })
     table.insert(items, {
+        text = _("mapper.rescan"),
+        keep_menu_open = true,
+        callback = function()
+            local opened, present = self:rescanUsbDevices()
+            UIManager:show(InfoMessage:new{
+                text = T(_("mapper.rescan_done"), tostring(present), tostring(opened)),
+                timeout = 3,
+            })
+        end,
+    })
+    local otg_probe = shared.profile and otg.probe(shared.profile) or nil
+    if otg_probe and otg_probe.available then
+        table.insert(items, {
+            text = _("mapper.otg_host"),
+            keep_menu_open = true,
+            checked_func = function()
+                return G_reader_settings:isTrue("custom_key_mapper_otg_host")
+            end,
+            callback = function(touchmenu)
+                local enable = not G_reader_settings:isTrue("custom_key_mapper_otg_host")
+                local ok, err = self:setUsbHostEnabled(enable)
+                if ok then
+                    UIManager:show(InfoMessage:new{
+                        text = _(enable and "mapper.otg_on" or "mapper.otg_off"),
+                        timeout = 4,
+                    })
+                else
+                    UIManager:show(InfoMessage:new{
+                        text = T(_("mapper.otg_failed"), tostring(err)),
+                        timeout = 6,
+                    })
+                end
+                if touchmenu then touchmenu:updateItems(1) end
+            end,
+        })
+    end
+    table.insert(items, {
+        text = _("mapper.diagnostics"),
+        keep_menu_open = true,
+        callback = function() self:showDiagnostics() end,
+    })
+    table.insert(items, {
         text = _("mapper.map_button"),
         keep_menu_open = true,
         separator = true,
@@ -71,19 +117,41 @@ end
 
 function M:genDeviceMenu()
     local items = {}
-    for i, dev in ipairs(list_input_devices()) do
-        table.insert(items, {
-            text = dev.usb and T("%1  [%2]  (USB)", dev.name, dev.ev) or T("%1  [%2]", dev.name, dev.ev),
-            callback = function()
-                shared.cfg.device = "/dev/input/" .. dev.ev
-                self:saveCfg()
-                UIManager:show(InfoMessage:new{
-                    text = T(_("mapper.device_set"), shared.cfg.device), timeout = 2,
-                })
-            end,
-        })
+    for _, dev in ipairs(list_input_devices()) do
+        if dev.external and dev.has_key then
+            table.insert(items, {
+                text = helpers.describe(dev),
+                callback = function()
+                    shared.cfg.device = "/dev/input/" .. dev.ev
+                    self:saveCfg()
+                    UIManager:show(InfoMessage:new{
+                        text = T(_("mapper.device_set"), shared.cfg.device), timeout = 2,
+                    })
+                end,
+            })
+        end
+    end
+    if #items == 0 then
+        items[1] = {
+            text = _("mapper.no_external"),
+            enabled = false,
+        }
     end
     return items
+end
+
+function M:showDiagnostics()
+    local report = diagnostics.build(shared, Device)
+    if shared.last_error then
+        pcall(require("logger").warn, "[CKM] diagnostics:\n" .. report)
+    end
+    UIManager:show(TextViewer:new{
+        title = _("mapper.diagnostics"),
+        text = report,
+        alignment = "left",
+        auto_para_direction = false,
+        monospace_font = true,
+    })
 end
 
 -- List every known key, common ones first, so a binding can be made without pressing.

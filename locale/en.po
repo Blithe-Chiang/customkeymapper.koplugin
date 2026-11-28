@@ -13,6 +13,27 @@ msgstr "Custom key mapper"
 msgid "mapper.device"
 msgstr "Device: %1"
 
+msgid "mapper.rescan"
+msgstr "Rescan USB devices"
+
+msgid "mapper.rescan_done"
+msgstr "Scan complete: %1 candidate device(s), %2 newly opened."
+
+msgid "mapper.diagnostics"
+msgstr "USB diagnostics"
+
+msgid "mapper.otg_host"
+msgstr "USB host mode (experimental)"
+
+msgid "mapper.otg_on"
+msgstr "USB host mode enabled. Reconnect the OTG device if it is not detected."
+
+msgid "mapper.otg_off"
+msgstr "USB host mode disabled; the previous USB role was restored."
+
+msgid "mapper.otg_failed"
+msgstr "USB host switch failed: %1"
+
 msgid "mapper.map_button"
 msgstr "Map a button…"
 
@@ -24,6 +45,9 @@ msgstr "(nothing mapped yet — use 'Map a button…')"
 
 msgid "mapper.device_set"
 msgstr "Device set to %1."
+
+msgid "mapper.no_external"
+msgstr "(no external EV_KEY device detected)"
 
 msgid "mapper.change_action"
 msgstr "Change action…"
