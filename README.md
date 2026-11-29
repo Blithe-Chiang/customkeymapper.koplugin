@@ -28,7 +28,7 @@ ls "$KO/plugins"
 
 ```sh
 # 用 release 包（文件名按实际版本调整）
-tar -xzf customkeymapper-v2.2.4.tar.gz -C "$KO/plugins/"
+tar -xzf customkeymapper-v2.2.5.tar.gz -C "$KO/plugins/"
 
 # 或者直接拷贝插件目录（先删旧目录，避免嵌套）
 rm -rf "$KO/plugins/customkeymapper.koplugin"

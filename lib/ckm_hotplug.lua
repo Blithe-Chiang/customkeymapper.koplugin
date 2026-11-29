@@ -82,6 +82,17 @@ end
 -- (which v2.1.1 did) leaks the fd and leaves the kernel node open, so the next
 -- open() duplicates it and the stale copy keeps a dead device "alive".
 local function close_path(path, reason)
+    -- KOReader also tracks pseudo-devices in opened_devices; the Kindle
+    -- "fake_events" pipe (power/suspend events) is one of them. It is not an
+    -- evdev node and closing it silently breaks suspend/resume and the
+    -- screensaver for the rest of the session.
+    if type(path) ~= "string" or not path:match("^/dev/input/") then
+        shared.owned_devices[path] = nil
+        update_owned_count()
+        logger.dbg("[CKM] not closing non-evdev entry", path,
+            reason and ("(" .. reason .. ")") or "")
+        return false
+    end
     local opened = Device.input.opened_devices or {}
     if opened[path] ~= nil then
         local ok, err = pcall(Device.input.close, Device.input, path)
@@ -231,7 +242,9 @@ local function scan_now()
         -- KOReader or another plugin that never made it into our own table.
         local stale = {}
         for path in pairs(opened) do
-            if not present[path] then
+            -- Only real evdev nodes belong to this sweep. "fake_events" is a
+            -- pipe, and purging it disables all Kindle powerd events.
+            if type(path) == "string" and path:match("^/dev/input/") and not present[path] then
                 stale[#stale + 1] = path
             end
         end
