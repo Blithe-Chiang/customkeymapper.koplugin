@@ -54,8 +54,7 @@ while IFS= read -r file; do
     lua_count=$((lua_count + 1))
 done < <(find "${PLUGIN_DIR}" -type f -name '*.lua' \
     ! -path "${PLUGIN_DIR}/.git/*" \
-    ! -path "${PLUGIN_DIR}/dist/*" \
-    ! -path "${PLUGIN_DIR}/librime_koreader/*" | LC_ALL=C sort)
+    ! -path "${PLUGIN_DIR}/dist/*" | LC_ALL=C sort)
 ok "parsed ${lua_count} Lua source file(s)"
 
 module_manifests=0

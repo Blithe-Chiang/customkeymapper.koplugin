@@ -79,16 +79,14 @@ done
 mkdir -p "${STAGE_DIR}/customkeymapper.koplugin" "${OUTPUT_DIR}"
 tar -C "${ROOT_DIR}" \
     --exclude='./.git' --exclude='./.gitignore' --exclude='./.gitmodules' \
-    --exclude='./dist' --exclude='./librime_koreader' --exclude='./scripts' \
-    --exclude='./tests' \
-    --exclude='./src' --exclude='./ckm.map' --exclude='./lib/ckm_h.lua' \
+    --exclude='./dist' --exclude='./scripts' --exclude='./tests' \
     --exclude='*.so' --exclude='MANIFEST.sha256' \
     --exclude='.DS_Store' --exclude='*.bak' --exclude='*.orig' \
     -cf - . \
     | tar -C "${STAGE_DIR}/customkeymapper.koplugin" -xf -
 
-if find "${STAGE_DIR}" -type d \( -name .git -o -name librime_koreader \
-        -o -name dist -o -name __pycache__ -o -name src \) | grep -q .; then
+if find "${STAGE_DIR}" -type d \( -name .git -o -name dist \
+        -o -name __pycache__ \) | grep -q .; then
     fail "release contains a build-only or VCS directory"
 fi
 if find "${STAGE_DIR}" -type f \( -name '*.so' -o -name '.gitignore' \
