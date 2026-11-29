@@ -59,6 +59,7 @@ required=(
     "lib/ckm_hotplug.lua"
     "lib/ckm_diagnostics.lua"
     "lib/ckm_ui.lua"
+    "lib/ckm_usb.lua"
     "lib/customkeymapper_i18n.lua"
     "lib/modules/README.md"
     "lib/modules/3.0.35-lab126/manifest.lua"

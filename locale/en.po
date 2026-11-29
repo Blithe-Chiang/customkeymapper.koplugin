@@ -46,6 +46,15 @@ msgstr "(nothing mapped yet — use 'Map a button…')"
 msgid "mapper.device_set"
 msgstr "Device set to %1."
 
+msgid "mapper.usb_reset"
+msgstr "Reset USB device (receiver not responding)"
+
+msgid "mapper.usb_reset_ok"
+msgstr "USB device reset: %1"
+
+msgid "mapper.usb_reset_fail"
+msgstr "USB reset failed: %1"
+
 msgid "mapper.no_external"
 msgstr "(no external EV_KEY device detected)"
 

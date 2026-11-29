@@ -20,6 +20,7 @@ local helpers = require("lib/ckm_helpers")
 local modules = require("lib/ckm_modules")
 local otg = require("lib/ckm_otg")
 local profile_mod = require("lib/ckm_profile")
+local usb = require("lib/ckm_usb")
 
 local M = {}
 local shared
@@ -37,6 +38,8 @@ local state = {
     scanning = false,
     fast_until = 0,
     plugin_path = nil,
+    usb_sig = nil,
+    last_usb_reset = 0,
 }
 
 local function now()
@@ -279,9 +282,16 @@ local function scan_now()
         -- usually a bad cable/adapter or a wedged receiver. Without this the
         -- symptom is just "keys stopped working" with nothing in the UI.
         local attached = usb_device_attached()
+        local was_attached = shared.usb_attached
         shared.usb_attached = attached
+        -- Once the dongle disappears, stay in the fast window long enough to
+        -- catch the replug within a second instead of the idle interval.
+        if was_attached and not attached then
+            state.fast_until = math.max(state.fast_until or 0, now() + 120)
+        end
         if attached and candidates == 0 then
             shared.no_input_polls = (shared.no_input_polls or 0) + 1
+            state.fast_until = math.max(state.fast_until or 0, now() + 30)
         else
             shared.no_input_polls = 0
         end
@@ -294,6 +304,26 @@ local function scan_now()
         if attached then
             local gap = usb_interface_gap()
             if gap then shared.usb_hint = gap end
+        end
+
+        -- A receiver that was power-cycled by a replug can enumerate cleanly
+        -- and still never send a report again. A device-level USB reset
+        -- re-initializes it without changing its devnum or evdev node, so an
+        -- fd KOReader already holds stays valid. Only the explicitly selected
+        -- device is reset, and never more than once per 8 seconds.
+        local cfg_path = shared.cfg and shared.cfg.device
+        local event_name = cfg_path and cfg_path:match("([^/]+)$") or nil
+        local sig = event_name and usb.signature(event_name) or nil
+        if sig and sig ~= state.usb_sig then
+            local first_sight = state.usb_sig == nil
+            state.usb_sig = sig
+            if not first_sight and now() - (state.last_usb_reset or 0) >= 8 then
+                local ok_reset, reset_err = usb.reset(event_name)
+                state.last_usb_reset = now()
+                if not ok_reset then
+                    logger.warn("[CKM] USB reset failed:", reset_err)
+                end
+            end
         end
 
         shared.present_button_count = candidates
@@ -494,6 +524,26 @@ function M:rescanUsbDevices()
         start_polling(FAST_INTERVAL)
     end
     return opened, present
+end
+
+-- Manually re-initialize the selected USB device. Useful when the receiver
+-- enumerates but stops sending reports and the user does not want to replug.
+function M:resetUsbDevice()
+    if not is_kindle() then return false, "not a Kindle" end
+    local cfg_path = shared.cfg and shared.cfg.device
+    local event_name = cfg_path and cfg_path:match("([^/]+)$")
+    if not event_name then return false, "no input device selected" end
+    local ok, err = usb.reset(event_name)
+    if ok then
+        state.last_usb_reset = now()
+        shared.last_error = nil
+        wake_fast_window(10)
+        schedule_scan(0.6, scan_now)
+    else
+        shared.last_error = "USB reset failed: " .. tostring(err)
+        logger.warn("[CKM]", shared.last_error)
+    end
+    return ok, err
 end
 
 function M:onEvdevInputInsert(path)

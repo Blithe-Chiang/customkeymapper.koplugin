@@ -41,6 +41,7 @@ runtime_files=(
     "lib/ckm_hotplug.lua"
     "lib/ckm_diagnostics.lua"
     "lib/ckm_ui.lua"
+    "lib/ckm_usb.lua"
     "lib/customkeymapper_i18n.lua"
 )
 for path in "${runtime_files[@]}"; do

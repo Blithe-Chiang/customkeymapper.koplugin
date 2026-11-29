@@ -125,11 +125,16 @@ function M.is_button_device(dev)
     if dev.touch_like or dev.system_control then return false end
 
     local handlers = dev.handlers or ""
-    if has_handler(handlers, "kbd") or has_handler(handlers, "sysrq") then
-        return true
-    end
+    -- A composite HID page-turner exposes a keyboard node (kbd only) plus a
+    -- redundant mouse interface (kbd + mouse0). Track only the button node: the
+    -- mouse interface starts a second interrupt endpoint, is the one that times
+    -- out on marginal cables (-110), and adds nothing for key mapping. This is
+    -- the v1 rule; a user can still select a mouse node explicitly.
     if has_handler(handlers, "mouse") then
         return false
+    end
+    if has_handler(handlers, "kbd") or has_handler(handlers, "sysrq") then
+        return true
     end
     -- Remote controls and some HID page-turners expose only eventN (no kbd or
     -- mouse handler). They are valid EV_KEY devices and should not be missed.

@@ -46,6 +46,15 @@ msgstr "(尚未映射 — 请用「映射一个按键…」)"
 msgid "mapper.device_set"
 msgstr "设备已设为 %1。"
 
+msgid "mapper.usb_reset"
+msgstr "USB 复位（接收器无响应时）"
+
+msgid "mapper.usb_reset_ok"
+msgstr "USB 设备已复位：%1"
+
+msgid "mapper.usb_reset_fail"
+msgstr "USB 复位失败：%1"
+
 msgid "mapper.no_external"
 msgstr "(未检测到外部 EV_KEY 设备)"
 

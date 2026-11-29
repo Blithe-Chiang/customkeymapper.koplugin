@@ -117,25 +117,48 @@ end
 
 function M:genDeviceMenu()
     local items = {}
-    for _, dev in ipairs(list_input_devices()) do
+    local device_items = 0
+    for _index, dev in ipairs(list_input_devices()) do
         if dev.external and dev.has_key then
             table.insert(items, {
                 text = helpers.describe(dev),
                 callback = function()
                     shared.cfg.device = "/dev/input/" .. dev.ev
                     self:saveCfg()
+                    -- Apply immediately instead of waiting for the next poll:
+                    -- selecting a device used to only persist the path, so the
+                    -- first key press after closing the menu could do nothing.
+                    local opened, present = self:rescanUsbDevices()
                     UIManager:show(InfoMessage:new{
-                        text = T(_("mapper.device_set"), shared.cfg.device), timeout = 2,
+                        text = T(_("mapper.device_set"), shared.cfg.device) .. "\n"
+                            .. T(_("mapper.rescan_done"), tostring(present), tostring(opened)),
+                        timeout = 2,
                     })
                 end,
             })
+            device_items = device_items + 1
         end
     end
-    if #items == 0 then
-        items[1] = {
+    table.insert(items, {
+        text = _("mapper.usb_reset"),
+        keep_menu_open = true,
+        enabled_func = function()
+            return shared.cfg.device ~= nil and shared.cfg.device ~= "?"
+        end,
+        callback = function()
+            local ok, err = self:resetUsbDevice()
+            UIManager:show(InfoMessage:new{
+                text = ok and T(_("mapper.usb_reset_ok"), tostring(err))
+                          or T(_("mapper.usb_reset_fail"), tostring(err)),
+                timeout = 3,
+            })
+        end,
+    })
+    if device_items == 0 then
+        table.insert(items, 1, {
             text = _("mapper.no_external"),
             enabled = false,
-        }
+        })
     end
     return items
 end
