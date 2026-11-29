@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- customkeymapper_i18n.lua
 -- Translation loader for plugin-specific strings (bookshelf-style).
 -- Returns a translation function that checks the plugin's locale/<lang>.po

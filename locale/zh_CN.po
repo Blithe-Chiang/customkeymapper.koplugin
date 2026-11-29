@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # Simplified Chinese for customkeymapper.
 msgid ""
 msgstr ""

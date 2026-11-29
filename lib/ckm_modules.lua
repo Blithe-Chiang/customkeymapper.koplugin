@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- USB HID kernel-module inspection and loading without a native helper.
 --
 -- Modules are loaded only from a profile directory whose kernel release

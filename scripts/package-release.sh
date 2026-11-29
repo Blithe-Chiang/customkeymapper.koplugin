@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Package one KOReader-installable release for every supported Kindle profile.
 #
 # The archive has a single top-level customkeymapper.koplugin/ directory and
@@ -50,6 +51,10 @@ required=(
     "keynames.lua"
     "koreader_actions.lua"
     "README.md"
+    "LICENSE"
+    "THIRD_PARTY_NOTICES.md"
+    "LICENSES/GPL-2.0.txt"
+    "LICENSES/AGPL-3.0.txt"
     "docs/multi-device-usb-support.md"
     "lib/ckm_system.lua"
     "lib/ckm_profile.lua"

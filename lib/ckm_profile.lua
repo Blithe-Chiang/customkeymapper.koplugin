@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Kindle kernel/profile detection.
 --
 -- The plugin never guesses a device model from its marketing name. It selects

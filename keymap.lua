@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Custom key mapping config.
 --
 -- This is the single file you edit to bind buttons of your input device to

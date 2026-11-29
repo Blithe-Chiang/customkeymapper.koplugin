@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Comprehensive Linux EV_KEY names (0-255 keyboard + 256-351 BTN), ordered so
 -- the ones most useful with a page-turner / remote appear first. `list` is the
 -- display order; `by_code` is a code -> name map for labelling existing maps.

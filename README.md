@@ -28,7 +28,7 @@ ls "$KO/plugins"
 
 ```sh
 # 用 release 包（文件名按实际版本调整）
-tar -xzf customkeymapper-v2.2.5.tar.gz -C "$KO/plugins/"
+tar -xzf customkeymapper-v2.2.6.tar.gz -C "$KO/plugins/"
 
 # 或者直接拷贝插件目录（先删旧目录，避免嵌套）
 rm -rf "$KO/plugins/customkeymapper.koplugin"
@@ -145,6 +145,24 @@ lib/modules/<uname -r>/
 
 更完整的排查表见 `docs/multi-device-usb-support.md` 第 5 节。
 
+## 参考项目与致谢
+
+这个插件建立在以下项目和社区资料之上，特此致谢：
+
+- [KOReader](https://github.com/koreader/koreader)：插件宿主。输入 hook、
+  Dispatcher 动作和设置持久化都基于其公开 API，不需要修改 KOReader 源码。
+- [kindle-hid-passthrough](https://github.com/zampierilucas/kindle-hid-passthrough)：
+  “按键一次 → 捕获键码 → 绑定 KOReader 动作”的交互思路参考。
+- [KindleLazy](https://github.com/llakssz/KindleLazy)：`3.0.35-lab126`
+  内核模块包来源。模块本身是 Amazon 原厂 USB HID 模块，按 GPL 授权。
+- [katadelos/linux-3.0.35-lab126](https://github.com/katadelos/linux-3.0.35-lab126)
+  和 [katadelos/linux-3.10.53-lab126](https://github.com/katadelos/linux-3.10.53-lab126)：
+  内核配置、USB HID 与 OTG role 行为分析参考。
+- MobileRead 社区的 Kindle USB OTG 讨论：
+  [i.MX6 OTG control](https://www.mobileread.com/forums/showthread.php?t=333930)、
+  [OTG 兼容性](https://www.mobileread.com/forums/showthread.php?t=276501)、
+  [Scribe USB-C OTG](https://www.mobileread.com/forums/showthread.php?t=353868)。
+
 ## 开发
 
 ```sh
@@ -158,3 +176,22 @@ lib/modules/<uname -r>/
 - 不要加载 `vermagic` 不匹配的 `.ko`；
 - 不要在未验证机型上默认写 OTG role；
 - 插件只复位用户选中的设备，不会碰 Hub 或其他 USB 设备。
+
+## 许可证
+
+本仓库是**混合许可**，不是整包纯 MIT：
+
+- 插件原创代码（`main.lua`、`keymap.lua`、`keynames.lua`、`lib/*.lua`、
+  `scripts/`、`tests/` 和文档）采用 [MIT License](LICENSE)，
+  文件头用 `SPDX-License-Identifier: MIT` 标注。
+- `koreader_actions.lua` 由 KOReader 的 `frontend/dispatcher.lua` 生成，
+  采用 **AGPL-3.0-or-later**；全文见
+  [`LICENSES/AGPL-3.0.txt`](LICENSES/AGPL-3.0.txt)。
+- `lib/modules/**/*.ko` 是 Amazon 原厂内核模块（经 KindleLazy 分发），
+  采用 **GPL-2.0**，不适用 MIT；全文见
+  [`LICENSES/GPL-2.0.txt`](LICENSES/GPL-2.0.txt)，来源与校验见
+  `lib/modules/README.md`。
+
+第三方组件的完整来源、许可证和对应源码入口见
+[`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)。`LICENSE` 中的 MIT
+只适用于未另行标注的原创文件。

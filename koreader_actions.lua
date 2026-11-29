@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: AGPL-3.0-or-later
 -- Auto-generated from KOReader frontend/dispatcher.lua settingsList (category="none").
 -- Regenerate when KOReader adds/removes actions.
 return {

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Device-level USB reset for HID receivers that enumerate but go silent.
 --
 -- A 2.4 GHz presenter dongle can end up in a state where usbhid binds its

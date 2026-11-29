@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Kindle USB HID support and input hotplug for customkeymapper.
 --
 -- KOReader opens input devices only during startup, and its default Kindle

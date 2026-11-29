@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Settings UI for customkeymapper: TouchMenu sub-items, key capture, action picker.
 local UIManager = require("ui/uimanager")
 local InfoMessage = require("ui/widget/infomessage")

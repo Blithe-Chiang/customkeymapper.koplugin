@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Optional Chipidea OTG role control for Kindle profiles that expose the
 -- debugfs role file. This is deliberately opt-in: writing a role changes which
 -- side of the USB link is in charge and can interrupt a PC data connection.

@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Human-readable USB/HID diagnostics for the settings menu and crash logs.
 
 local helpers = require("lib/ckm_helpers")

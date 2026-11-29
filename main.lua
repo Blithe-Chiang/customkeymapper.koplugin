@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 local Device = require("device")
 local WidgetContainer = require("ui/widget/container/widgetcontainer")
 

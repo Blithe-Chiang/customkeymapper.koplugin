@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 local script = arg and arg[0] or "tests/run.lua"
 local root = script:gsub("[/\\]tests[/\\]run%.lua$", "")
 if root == script then

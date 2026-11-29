@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Pure helpers for customkeymapper: input-device enumeration and heuristics.
 -- No KOReader state is required, so this file can be tested in isolation.
 

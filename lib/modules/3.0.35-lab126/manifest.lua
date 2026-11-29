@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 return {
     kernel = "3.0.35-lab126",
     vermagic = "3.0.35-lab126 preempt mod_unload ARMv7 p2v8",

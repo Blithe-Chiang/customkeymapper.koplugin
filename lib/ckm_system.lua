@@ -1,3 +1,4 @@
+-- SPDX-License-Identifier: MIT
 -- Small, dependency-light system helpers.
 --
 -- This module deliberately has no KOReader UI dependencies. It is safe to

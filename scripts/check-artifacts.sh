@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Validate the pure-Lua plugin and its optional kernel-module packs.
 #
 #   * every Lua source parses with luac

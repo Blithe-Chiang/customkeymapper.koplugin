@@ -35,6 +35,17 @@ failure instead of retrying on every hotplug scan.
 The blobs are pinned by `3.0.35-lab126/SHA256SUMS`; `scripts/check-artifacts.sh`
 verifies them for every release.
 
+## License
+
+The three `.ko` files are stock Amazon kernel modules and report
+`license=GPL`; they are licensed under **GPL-2.0**, not MIT. The full text is
+in [`LICENSES/GPL-2.0.txt`](../../LICENSES/GPL-2.0.txt). Amazon publishes the
+corresponding GPL source at
+<https://www.amazon.com/gp/help/customer/display.html?nodeId=200203720>;
+the community kernel tree `katadelos/linux-3.0.35-lab126` is also a useful
+reference. `manifest.lua`, `SHA256SUMS` and this README are original plugin
+files and remain MIT.
+
 ## Adding another kernel profile
 
 Do not copy this pack to a different kernel. The vermagic must match exactly.

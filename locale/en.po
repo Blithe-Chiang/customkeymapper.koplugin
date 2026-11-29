@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: MIT
 # English source for customkeymapper. This is the fallback language.
 msgid ""
 msgstr ""
